@@ -7,11 +7,70 @@ from transformers import BertTokenizer, EncoderDecoderModel
 
 MODEL_ID = "cahya/bert2bert-indonesian-summarization"
 MODEL_REVISION = "2be9212d2b3fb688c461406853bebf54715d635f"
+MAX_INPUT_TOKENS = 512
+MAX_NEW_TOKENS = 80
+
+
+def muat_model():
+    tokenizer = BertTokenizer.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
+    model = EncoderDecoderModel.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
+    model.eval()
+    return tokenizer, model
+
+
+def ringkas(teks, tokenizer, model):
+    input_model = tokenizer(teks, return_tensors="pt", truncation=True, max_length=MAX_INPUT_TOKENS)
+    hasil = generate_ringkasan(input_model, tokenizer, model)
+    return tokenizer.decode(hasil, skip_special_tokens=True)
+
+
+def generate_ringkasan(input_model, tokenizer, model):
+    with torch.inference_mode():
+        hasil = model.generate(
+            **input_model,
+            decoder_start_token_id=tokenizer.cls_token_id,
+            eos_token_id=tokenizer.sep_token_id,
+            pad_token_id=tokenizer.pad_token_id,
+            max_new_tokens=MAX_NEW_TOKENS,
+            num_beams=2,
+            do_sample=False,
+        )
+
+    return hasil[0]
+
+
+def ringkas_chunking(teks, tokenizer, model):
+    kapasitas = MAX_INPUT_TOKENS - tokenizer.num_special_tokens_to_add()
+    token_ids = tokenizer.convert_tokens_to_ids(tokenizer.tokenize(teks))
+    if len(token_ids) <= kapasitas:
+        return ringkas(teks, tokenizer, model)
+
+    token_khusus = set(tokenizer.all_special_ids)
+    # Ringkas semua potongan, lalu ringkas gabungannya hingga menjadi satu hasil.
+    while len(token_ids) > kapasitas:
+        gabungan = []
+        for awal in range(0, len(token_ids), kapasitas):
+            potongan = token_ids[awal:awal + kapasitas]
+            input_model = tokenizer.prepare_for_model(
+                potongan, add_special_tokens=True, return_tensors="pt",
+                prepend_batch_axis=True, return_attention_mask=True,
+            )
+            hasil = generate_ringkasan(input_model, tokenizer, model).tolist()
+            gabungan.extend(token for token in hasil if token not in token_khusus)
+        token_ids = gabungan
+
+    input_model = tokenizer.prepare_for_model(
+        token_ids, add_special_tokens=True, return_tensors="pt",
+        prepend_batch_axis=True, return_attention_mask=True,
+    )
+    return tokenizer.decode(generate_ringkasan(input_model, tokenizer, model),
+                            skip_special_tokens=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Ringkas berita dari file teks.")
     parser.add_argument("artikel", type=Path)
+    parser.add_argument("--chunking", action="store_true", help="Ringkas seluruh artikel secara bertahap.")
     args = parser.parse_args()
 
     try:
@@ -24,26 +83,12 @@ def main():
 
     print("Memuat model di CPU...", flush=True)
     mulai = perf_counter()
-    tokenizer = BertTokenizer.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
-    model = EncoderDecoderModel.from_pretrained(MODEL_ID, revision=MODEL_REVISION)
-    model.eval()
+    tokenizer, model = muat_model()
     waktu_muat = perf_counter() - mulai
 
     mulai = perf_counter()
-    input_model = tokenizer(teks, return_tensors="pt", truncation=True, max_length=512)
-
-    with torch.inference_mode():
-        hasil = model.generate(
-            **input_model,
-            decoder_start_token_id=tokenizer.cls_token_id,
-            eos_token_id=tokenizer.sep_token_id,
-            pad_token_id=tokenizer.pad_token_id,
-            max_new_tokens=80,
-            num_beams=2,
-            do_sample=False,
-        )
-
-    ringkasan = tokenizer.decode(hasil[0], skip_special_tokens=True)
+    metode = ringkas_chunking if args.chunking else ringkas
+    ringkasan = metode(teks, tokenizer, model)
     waktu_inferensi = perf_counter() - mulai
     print(f"\nRingkasan\n{ringkasan}")
     print(f"\nWaktu memuat model: {waktu_muat:.2f} detik")

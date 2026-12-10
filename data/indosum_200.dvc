@@ -1,0 +1,6 @@
+outs:
+- md5: 9a20af092f58f1a4b648b39eadf3a772.dir
+  size: 518557
+  nfiles: 401
+  hash: md5
+  path: indosum_200
